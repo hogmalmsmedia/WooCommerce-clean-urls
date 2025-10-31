@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WooCommerce Clean URLs Swedish Pro
  * Description: Fullständig kontroll över WooCommerce URL-struktur med flexibla permalänkar för både kategorier och produkter
- * Version: 5.0
+ * Version: 4.0
  * Author: Din Webbyrå
  * Text Domain: woo-clean-urls
  */
@@ -52,8 +52,8 @@ class WooCommerce_Clean_URLs_Pro {
         
         // Produkt-inställningar
         $this->use_woo_product_settings = get_option( 'cwp_use_woo_product_settings', false );
-        $this->product_slug_only = get_option( 'cwp_product_slug_only', false );
-        $this->product_with_category = get_option( 'cwp_product_with_category', true );
+        $this->product_slug_only = get_option( 'cwp_product_slug_only', true );
+        $this->product_with_category = get_option( 'cwp_product_with_category', false );
         $this->product_full_path = get_option( 'cwp_product_full_path', false );
         
         // Ytterligare inställningar
@@ -68,23 +68,12 @@ class WooCommerce_Clean_URLs_Pro {
         add_action( 'admin_init', array( $this, 'register_settings' ) );
         add_action( 'admin_enqueue_scripts', array( $this, 'admin_scripts' ) );
         
-        // VIKTIGT: Kör rewrite rules TIDIGT och med högre prioritet
-        add_action( 'init', array( $this, 'setup_rewrite_rules' ), 5 ); // Tidigare prioritet
-        
-        // Template redirect för hantering av requests
+        // Kärnfunktionalitet
+        add_action( 'init', array( $this, 'setup_rewrite_rules' ), 20 );
         add_action( 'template_redirect', array( $this, 'handle_redirects' ), 1 );
-        add_action( 'template_redirect', array( $this, 'handle_product_slug_only' ), 2 );
-        
-        // Permalink filters
         add_filter( 'post_type_link', array( $this, 'modify_product_permalink' ), 10, 4 );
         add_filter( 'term_link', array( $this, 'modify_term_link' ), 10, 3 );
-        
-        // VIKTIGT: Query vars och parsing
-        add_filter( 'query_vars', array( $this, 'add_query_vars' ) );
-        add_action( 'parse_request', array( $this, 'parse_request' ), 1 );
-        
-        // Rensa default WooCommerce rules
-        add_filter( 'rewrite_rules_array', array( $this, 'filter_rewrite_rules' ), 99 );
+        add_filter( 'rewrite_rules_array', array( $this, 'filter_rewrite_rules' ) );
         
         // SEO
         add_action( 'wp_head', array( $this, 'add_canonical' ), 1 );
@@ -101,91 +90,6 @@ class WooCommerce_Clean_URLs_Pro {
         add_action( 'edited_product_cat', array( $this, 'flush_on_change' ) );
         add_action( 'delete_product_cat', array( $this, 'flush_on_change' ) );
         add_action( 'save_post_product', array( $this, 'flush_on_change' ) );
-    }
-    
-    /**
-     * ============================================
-     * QUERY HANDLING - KRITISK FÖR PRODUCT SLUG
-     * ============================================
-     */
-    public function add_query_vars( $vars ) {
-        $vars[] = 'cwp_product_name';
-        return $vars;
-    }
-    
-    public function parse_request( $wp ) {
-        // Hantera product slug only direkt
-        if ( $this->product_slug_only && ! $this->use_woo_product_settings ) {
-            if ( ! empty( $wp->request ) ) {
-                $request_parts = explode( '/', trim( $wp->request, '/' ) );
-                
-                // Om det bara är ett segment, kolla om det är en produkt
-                if ( count( $request_parts ) === 1 ) {
-                    $possible_product = $request_parts[0];
-                    
-                    // Kolla först om det är en sida
-                    $page = get_page_by_path( $possible_product );
-                    if ( $page ) {
-                        return; // Låt WordPress hantera sidan
-                    }
-                    
-                    // Kolla om det är en kategori
-                    $category = get_term_by( 'slug', $possible_product, 'product_cat' );
-                    if ( $category ) {
-                        return; // Låt WordPress hantera kategorin
-                    }
-                    
-                    // Kolla om det är en produkt
-                    global $wpdb;
-                    $product_id = $wpdb->get_var( $wpdb->prepare(
-                        "SELECT ID FROM {$wpdb->posts} WHERE post_name = %s AND post_type = 'product' AND post_status = 'publish' LIMIT 1",
-                        $possible_product
-                    ) );
-                    
-                    if ( $product_id ) {
-                        $wp->query_vars['post_type'] = 'product';
-                        $wp->query_vars['name'] = $possible_product;
-                        $wp->query_vars['product'] = $possible_product;
-                    }
-                }
-            }
-        }
-    }
-    
-    public function handle_product_slug_only() {
-        // Extra hantering för product slug only om parse_request missade något
-        if ( $this->product_slug_only && ! $this->use_woo_product_settings && is_404() ) {
-            global $wp;
-            $request = trim( $wp->request, '/' );
-            $parts = explode( '/', $request );
-            
-            if ( count( $parts ) === 1 ) {
-                $product = get_page_by_path( $parts[0], OBJECT, 'product' );
-                
-                if ( $product && 'publish' === $product->post_status ) {
-                    global $wp_query;
-                    
-                    // Återställ 404
-                    $wp_query->is_404 = false;
-                    $wp_query->is_single = true;
-                    $wp_query->is_singular = true;
-                    status_header( 200 );
-                    
-                    // Sätt upp query
-                    $wp_query->queried_object = $product;
-                    $wp_query->queried_object_id = $product->ID;
-                    $wp_query->post = $product;
-                    $wp_query->posts = array( $product );
-                    $wp_query->post_count = 1;
-                    $wp_query->found_posts = 1;
-                    
-                    // Ladda produkt-template
-                    add_filter( 'template_include', function() {
-                        return get_single_template();
-                    });
-                }
-            }
-        }
     }
     
     /**
@@ -381,34 +285,17 @@ class WooCommerce_Clean_URLs_Pro {
                     <span class="description">Använd om URLs inte uppdateras korrekt</span>
                 </p>
                 
-                <p>
-                    <a href="<?php echo wp_nonce_url( admin_url( 'admin.php?page=cwp-settings&action=test' ), 'cwp_test' ); ?>" 
-                       class="button">Testa URL-strukturer</a>
-                    <span class="description">Visar aktiva rewrite rules</span>
-                </p>
+                <?php if ( defined( 'WP_DEBUG' ) && WP_DEBUG ) : ?>
+                    <p>
+                        <a href="<?php echo wp_nonce_url( admin_url( 'admin.php?page=cwp-settings&action=debug' ), 'cwp_debug' ); ?>" 
+                           class="button">Visa debug-information</a>
+                    </p>
+                <?php endif; ?>
             </div>
             
             <!-- Status -->
             <h2>Status</h2>
             <?php $this->display_status(); ?>
-            
-            <!-- Debug info om test körs -->
-            <?php if ( isset( $_GET['action'] ) && $_GET['action'] === 'test' && wp_verify_nonce( $_GET['_wpnonce'], 'cwp_test' ) ) : ?>
-                <h2>Debug: Aktiva Rewrite Rules</h2>
-                <div style="background: #fff; padding: 15px; border: 1px solid #c3c4c7; max-height: 400px; overflow: auto;">
-                    <pre><?php 
-                    global $wp_rewrite;
-                    $rules = get_option( 'rewrite_rules' );
-                    $product_rules = array();
-                    foreach ( $rules as $pattern => $query ) {
-                        if ( strpos( $query, 'product' ) !== false || strpos( $pattern, 'product' ) !== false ) {
-                            $product_rules[$pattern] = $query;
-                        }
-                    }
-                    print_r( $product_rules );
-                    ?></pre>
-                </div>
-            <?php endif; ?>
         </div>
         
         <script>
@@ -558,11 +445,8 @@ class WooCommerce_Clean_URLs_Pro {
             $html = '<div class="notice notice-warning inline">';
             $html .= '<p><strong>⚠️ Potentiella konflikter hittade:</strong></p>';
             $html .= '<ul>';
-            foreach ( array_slice( $conflicts, 0, 5 ) as $conflict ) {
+            foreach ( $conflicts as $conflict ) {
                 $html .= '<li>' . esc_html( $conflict ) . '</li>';
-            }
-            if ( count( $conflicts ) > 5 ) {
-                $html .= '<li><em>...och ' . ( count( $conflicts ) - 5 ) . ' till</em></li>';
             }
             $html .= '</ul>';
             $html .= '<p><em>Överväg att använda "Product slug with primary category" istället.</em></p>';
@@ -574,10 +458,15 @@ class WooCommerce_Clean_URLs_Pro {
     
     /**
      * ============================================
-     * REWRITE RULES - FÖRBÄTTRAD VERSION
+     * REWRITE RULES
      * ============================================
      */
     public function setup_rewrite_rules() {
+        // Hoppa över om vi använder WooCommerce standard för allt
+        if ( $this->use_woo_category_settings && $this->use_woo_product_settings ) {
+            return;
+        }
+        
         // Bygg om regler om inställningar har ändrats
         $current_hash = md5( serialize( array(
             $this->use_woo_category_settings,
@@ -589,20 +478,16 @@ class WooCommerce_Clean_URLs_Pro {
             $this->product_full_path
         ) ) );
         
-        $saved_hash = get_option( 'cwp_rules_hash' );
-        
-        if ( $saved_hash === $current_hash && ! get_option( 'cwp_force_rebuild' ) ) {
+        if ( get_option( 'cwp_rules_hash' ) === $current_hash && ! get_option( 'cwp_force_rebuild' ) ) {
             return;
         }
         
-        // Ta bort gamla regler först
-        $this->remove_default_rules();
-        
-        // Lägg till nya regler
+        // Kategoriregler
         if ( ! $this->use_woo_category_settings ) {
             $this->add_category_rewrite_rules();
         }
         
+        // Produktregler
         if ( ! $this->use_woo_product_settings ) {
             $this->add_product_rewrite_rules();
         }
@@ -610,17 +495,7 @@ class WooCommerce_Clean_URLs_Pro {
         // Spara hash och flush
         update_option( 'cwp_rules_hash', $current_hash );
         delete_option( 'cwp_force_rebuild' );
-        
-        // Flush rewrite rules
-        flush_rewrite_rules( false );
-    }
-    
-    private function remove_default_rules() {
-        global $wp_rewrite;
-        
-        // Ta bort WooCommerce default rules
-        remove_rewrite_tag( '%product_cat%' );
-        remove_rewrite_tag( '%product%' );
+        flush_rewrite_rules();
     }
     
     private function add_category_rewrite_rules() {
@@ -640,56 +515,41 @@ class WooCommerce_Clean_URLs_Pro {
             
             if ( ! $path ) continue;
             
-            // Kategori huvudsida
+            // Huvudregel
             add_rewrite_rule(
                 '^' . preg_quote( $path, '/' ) . '/?$',
                 'index.php?product_cat=' . $term->slug,
                 'top'
             );
             
-            // Kategori med pagination
+            // Pagination
             add_rewrite_rule(
-                '^' . preg_quote( $path, '/' ) . '/page/([0-9]+)/?$',
+                '^' . preg_quote( $path, '/' ) . '/page/([0-9]{1,})/?$',
                 'index.php?product_cat=' . $term->slug . '&paged=$matches[1]',
                 'top'
             );
             
-            // Produkter under kategori (om tillämpligt)
-            if ( $this->product_with_category && ! $this->product_slug_only ) {
+            // Om vi använder kategori i produkt-URL
+            if ( $this->product_with_category || $this->product_full_path ) {
                 add_rewrite_rule(
                     '^' . preg_quote( $path, '/' ) . '/([^/]+)/?$',
                     'index.php?post_type=product&name=$matches[1]',
                     'top'
                 );
             }
-            
-            // Full path för produkter
-            if ( $this->product_full_path ) {
-                // Hantera djupare nivåer
-                $ancestors = get_ancestors( $term->term_id, 'product_cat', 'taxonomy' );
-                if ( ! empty( $ancestors ) ) {
-                    add_rewrite_rule(
-                        '^' . preg_quote( $path, '/' ) . '/([^/]+)/?$',
-                        'index.php?post_type=product&name=$matches[1]',
-                        'top'
-                    );
-                }
-            }
         }
     }
     
     private function add_product_rewrite_rules() {
         if ( $this->product_slug_only ) {
-            // VIKTIGT: Lägg till produktregel med högre prioritet
+            // Produkter direkt under domän
             add_rewrite_rule(
                 '^([^/]+)/?$',
-                'index.php?post_type=product&name=$matches[1]&cwp_product_name=$matches[1]',
-                'top' // Ändrat från 'bottom' till 'top'
+                'index.php?post_type=product&name=$matches[1]',
+                'bottom' // Lägre prioritet
             );
-            
-            // Lägg även till en specifik endpoint
-            add_rewrite_endpoint( 'cwp_product', EP_ROOT );
         }
+        // Andra strukturer hanteras via kategoriregler
     }
     
     /**
@@ -721,9 +581,6 @@ class WooCommerce_Clean_URLs_Pro {
                     return home_url( '/' . $path . '/' . $post->post_name . '/' );
                 }
             }
-            
-            // Fallback om ingen kategori
-            return home_url( '/' . $post->post_name . '/' );
         }
         
         return $permalink;
@@ -760,39 +617,21 @@ class WooCommerce_Clean_URLs_Pro {
         global $wp;
         $current_url = home_url( add_query_arg( array(), $wp->request ) );
         
-        // Redirect gamla WooCommerce URLs
+        // Gamla WooCommerce baser
         $old_bases = array(
-            '/product-category/',
-            '/produkt-kategori/',
-            '/product_cat/',
-            '/product/',
-            '/produkt/',
-            '/produkter/',
-            '/shop/'
+            'product-category',
+            'produkt-kategori',
+            'product_cat',
+            'product',
+            'produkt',
+            'produkter'
         );
         
         foreach ( $old_bases as $base ) {
-            if ( strpos( $current_url, $base ) !== false ) {
-                $new_url = str_replace( $base, '/', $current_url );
+            if ( strpos( $current_url, '/' . $base . '/' ) !== false ) {
+                $new_url = str_replace( '/' . $base . '/', '/', $current_url );
                 
-                // Kontrollera att nya URL:en existerar
-                $path = str_replace( home_url( '/' ), '', $new_url );
-                $path = trim( $path, '/' );
-                
-                // Försök hitta produkten eller kategorin
-                $found = false;
-                
-                // Kolla produkt
-                $product = get_page_by_path( $path, OBJECT, 'product' );
-                if ( $product ) $found = true;
-                
-                // Kolla kategori
-                if ( ! $found ) {
-                    $category = get_term_by( 'slug', $path, 'product_cat' );
-                    if ( $category ) $found = true;
-                }
-                
-                if ( $found && $new_url !== $current_url ) {
+                if ( $new_url !== $current_url ) {
                     wp_redirect( $new_url, 301 );
                     exit;
                 }
@@ -821,12 +660,8 @@ class WooCommerce_Clean_URLs_Pro {
             echo '<link rel="canonical" href="' . esc_url( $url ) . '" />' . "\n";
         } elseif ( is_product_category() ) {
             $term = get_queried_object();
-            if ( $term ) {
-                $url = get_term_link( $term );
-                if ( ! is_wp_error( $url ) ) {
-                    echo '<link rel="canonical" href="' . esc_url( $url ) . '" />' . "\n";
-                }
-            }
+            $url = get_term_link( $term );
+            echo '<link rel="canonical" href="' . esc_url( $url ) . '" />' . "\n";
         }
     }
     
@@ -837,8 +672,8 @@ class WooCommerce_Clean_URLs_Pro {
      */
     private function get_primary_term( $product_id ) {
         if ( ! $this->use_primary_category ) {
-            $terms = wp_get_post_terms( $product_id, 'product_cat', array( 'fields' => 'ids' ) );
-            return ! empty( $terms ) && ! is_wp_error( $terms ) ? $terms[0] : 0;
+            $terms = wp_get_post_terms( $product_id, 'product_cat' );
+            return ! empty( $terms ) && ! is_wp_error( $terms ) ? $terms[0]->term_id : 0;
         }
         
         // Rank Math
@@ -854,20 +689,9 @@ class WooCommerce_Clean_URLs_Pro {
             if ( $primary ) return (int) $primary;
         }
         
-        // Fallback - välj djupaste kategorin
+        // Fallback
         $terms = wp_get_post_terms( $product_id, 'product_cat' );
-        if ( empty( $terms ) || is_wp_error( $terms ) ) {
-            return 0;
-        }
-        
-        // Sortera efter djup (flest förfäder först)
-        usort( $terms, function( $a, $b ) {
-            $depth_a = count( get_ancestors( $a->term_id, 'product_cat', 'taxonomy' ) );
-            $depth_b = count( get_ancestors( $b->term_id, 'product_cat', 'taxonomy' ) );
-            return $depth_b - $depth_a;
-        });
-        
-        return $terms[0]->term_id;
+        return ! empty( $terms ) && ! is_wp_error( $terms ) ? $terms[0]->term_id : 0;
     }
     
     private function get_term_full_path( $term_id ) {
@@ -890,42 +714,22 @@ class WooCommerce_Clean_URLs_Pro {
     private function find_potential_conflicts() {
         $conflicts = array();
         
-        // Hämta alla sidor
-        $pages = get_pages( array( 'post_status' => 'publish' ) );
-        
-        // Hämta alla produkter
+        // Kontrollera sidor vs produkter
+        $pages = get_pages();
         $products = get_posts( array(
             'post_type' => 'product',
-            'post_status' => 'publish',
-            'posts_per_page' => -1
-        ) );
+            'posts_per_page' => -1,
+            'fields' => 'ids'
+        ));
         
-        // Hämta alla kategorier
-        $categories = get_terms( array(
-            'taxonomy' => 'product_cat',
-            'hide_empty' => false
-        ) );
-        
-        // Kontrollera sidor vs produkter
         foreach ( $pages as $page ) {
-            foreach ( $products as $product ) {
-                if ( $page->post_name === $product->post_name ) {
+            foreach ( $products as $product_id ) {
+                $product = get_post( $product_id );
+                if ( $product && $product->post_name === $page->post_name ) {
                     $conflicts[] = sprintf(
-                        'Sida "%s" och Produkt "%s" har samma URL: /%s/',
+                        'Sida "%s" och Produkt "%s" har samma slug: /%s/',
                         $page->post_title,
                         $product->post_title,
-                        $page->post_name
-                    );
-                }
-            }
-            
-            // Kontrollera sidor vs kategorier
-            foreach ( $categories as $category ) {
-                if ( $page->post_name === $category->slug ) {
-                    $conflicts[] = sprintf(
-                        'Sida "%s" och Kategori "%s" har samma URL: /%s/',
-                        $page->post_title,
-                        $category->name,
                         $page->post_name
                     );
                 }
@@ -944,10 +748,10 @@ class WooCommerce_Clean_URLs_Pro {
         // Flush permalinks om begärt
         if ( isset( $_GET['action'] ) && $_GET['action'] === 'flush' && isset( $_GET['_wpnonce'] ) ) {
             if ( wp_verify_nonce( $_GET['_wpnonce'], 'cwp_flush' ) ) {
-                flush_rewrite_rules( true );
+                flush_rewrite_rules();
                 ?>
                 <div class="notice notice-success is-dismissible">
-                    <p>✅ Permalänk-cache har rensats och rewrite rules har byggts om!</p>
+                    <p>Permalänk-cache har rensats!</p>
                 </div>
                 <?php
             }
@@ -956,21 +760,20 @@ class WooCommerce_Clean_URLs_Pro {
         // Varning om product slug only
         if ( $this->product_slug_only && ! $this->use_woo_product_settings ) {
             $screen = get_current_screen();
-            if ( $screen && in_array( $screen->id, array( 'edit-product', 'product' ) ) ) {
-                ?>
-                <div class="notice notice-info">
-                    <p><strong>Info:</strong> Produkter använder nu direkt URL-struktur (utan kategori-bas). 
-                    <a href="<?php echo admin_url( 'admin.php?page=cwp-settings' ); ?>">Ändra inställningar</a></p>
-                </div>
-                <?php
+            if ( $screen && $screen->id === 'woocommerce_page_cwp-settings' ) {
+                $conflicts = $this->find_potential_conflicts();
+                if ( ! empty( $conflicts ) ) {
+                    ?>
+                    <div class="notice notice-warning">
+                        <p><strong>Varning:</strong> URL-konflikter upptäckta. Se konflikt-kontrollen nedan.</p>
+                    </div>
+                    <?php
+                }
             }
         }
     }
     
     private function display_status() {
-        $product_count = wp_count_posts( 'product' );
-        $published_products = isset( $product_count->publish ) ? $product_count->publish : 0;
-        
         ?>
         <div style="background: #fff; padding: 15px; border: 1px solid #c3c4c7;">
             <table class="widefat">
@@ -979,11 +782,11 @@ class WooCommerce_Clean_URLs_Pro {
                     <td>
                         <?php 
                         if ( $this->use_woo_category_settings ) {
-                            echo 'WooCommerce standard (/produkt-kategori/)';
+                            echo 'WooCommerce standard';
                         } elseif ( $this->category_full_path ) {
-                            echo 'Full kategori-sökväg (/parent/child/)';
+                            echo 'Full kategori-sökväg';
                         } else {
-                            echo 'Endast kategori-slug (/kategori/)';
+                            echo 'Endast kategori-slug';
                         }
                         ?>
                     </td>
@@ -993,36 +796,26 @@ class WooCommerce_Clean_URLs_Pro {
                     <td>
                         <?php 
                         if ( $this->use_woo_product_settings ) {
-                            echo 'WooCommerce standard (/produkt/)';
+                            echo 'WooCommerce standard';
                         } elseif ( $this->product_slug_only ) {
-                            echo 'Endast produkt-slug (/produkt-namn/)';
+                            echo 'Endast produkt-slug';
                         } elseif ( $this->product_with_category ) {
-                            echo 'Med primär kategori (/kategori/produkt/)';
+                            echo 'Med primär kategori';
                         } else {
-                            echo 'Full produkt-sökväg (/parent/kategori/produkt/)';
+                            echo 'Full produkt-sökväg';
                         }
                         ?>
                     </td>
                 </tr>
                 <tr>
                     <td><strong>Antal produkter:</strong></td>
-                    <td><?php echo $published_products; ?></td>
+                    <td><?php echo wp_count_posts( 'product' )->publish; ?></td>
                 </tr>
                 <tr>
                     <td><strong>Antal kategorier:</strong></td>
                     <td><?php echo wp_count_terms( 'product_cat' ); ?></td>
                 </tr>
-                <tr>
-                    <td><strong>Permalänk-struktur:</strong></td>
-                    <td><?php echo get_option( 'permalink_structure' ) ?: 'Enkel'; ?></td>
-                </tr>
             </table>
-            
-            <?php if ( $this->product_slug_only && ! $this->use_woo_product_settings ) : ?>
-                <div style="margin-top: 15px; padding: 10px; background: #fff8e5; border-left: 4px solid #ffb900;">
-                    <strong>OBS:</strong> Product slug only är aktiverat. Detta kan orsaka konflikter med sidor som har samma URL.
-                </div>
-            <?php endif; ?>
         </div>
         <?php
     }
@@ -1033,42 +826,32 @@ class WooCommerce_Clean_URLs_Pro {
      * ============================================
      */
     public function filter_rewrite_rules( $rules ) {
-        if ( $this->use_woo_category_settings && $this->use_woo_product_settings ) {
-            return $rules; // Använd standard WooCommerce rules
-        }
-        
-        $new_rules = array();
-        
-        // Om vi har custom rules, lägg dem först
-        foreach ( $rules as $pattern => $query ) {
-            // Ta bort default WooCommerce rules om vi har egna
-            $skip = false;
+        if ( ! $this->use_woo_category_settings || ! $this->use_woo_product_settings ) {
+            $remove_patterns = array();
             
             if ( ! $this->use_woo_category_settings ) {
-                if ( strpos( $pattern, 'produkt-kategori' ) !== false || 
-                     strpos( $pattern, 'product-category' ) !== false ||
-                     strpos( $pattern, 'product_cat' ) !== false ) {
-                    $skip = true;
-                }
+                $remove_patterns[] = '#^produkt-kategori/.+$#';
+                $remove_patterns[] = '#^product-category/.+$#';
             }
             
             if ( ! $this->use_woo_product_settings ) {
-                if ( strpos( $pattern, '^produkt/' ) === 0 || 
-                     strpos( $pattern, '^product/' ) === 0 ) {
-                    $skip = true;
-                }
+                $remove_patterns[] = '#^produkt/[^$]+$#';
+                $remove_patterns[] = '#^product/[^$]+$#';
             }
             
-            if ( ! $skip ) {
-                $new_rules[$pattern] = $query;
+            foreach ( array_keys( $rules ) as $rule ) {
+                foreach ( $remove_patterns as $pattern ) {
+                    if ( preg_match( $pattern, $rule ) ) {
+                        unset( $rules[ $rule ] );
+                    }
+                }
             }
         }
         
-        return $new_rules;
+        return $rules;
     }
     
     public function flush_on_change() {
-        // Sätt flagga för rebuild vid nästa page load
         update_option( 'cwp_force_rebuild', 1 );
     }
 }
@@ -1080,7 +863,7 @@ class WooCommerce_Clean_URLs_Pro {
  */
 register_activation_hook( __FILE__, 'cwp_activate' );
 function cwp_activate() {
-    // Sätt standardvärden
+    // Sätt standardvärden (matchar Premmerce-style)
     add_option( 'cwp_use_woo_category_settings', 0 );
     add_option( 'cwp_category_slug_only', 1 );
     add_option( 'cwp_category_full_path', 0 );
@@ -1094,17 +877,12 @@ function cwp_activate() {
     add_option( 'cwp_add_canonicals', 1 );
     add_option( 'cwp_create_redirects', 1 );
     
-    // Tvinga rebuild
-    add_option( 'cwp_force_rebuild', 1 );
-    
-    // Flush rewrite rules
-    flush_rewrite_rules( true );
+    flush_rewrite_rules();
 }
 
 register_deactivation_hook( __FILE__, 'cwp_deactivate' );
 function cwp_deactivate() {
-    // Återställ till WooCommerce standard
-    flush_rewrite_rules( true );
+    flush_rewrite_rules();
 }
 
 register_uninstall_hook( __FILE__, 'cwp_uninstall' );
@@ -1112,7 +890,7 @@ function cwp_uninstall() {
     // Ta bort alla options
     $options = array(
         'cwp_use_woo_category_settings',
-        'cwp_category_slug_only', 
+        'cwp_category_slug_only',
         'cwp_category_full_path',
         'cwp_use_woo_product_settings',
         'cwp_product_slug_only',
@@ -1129,8 +907,7 @@ function cwp_uninstall() {
         delete_option( $option );
     }
     
-    // Återställ permalänkar
-    flush_rewrite_rules( true );
+    flush_rewrite_rules();
 }
 
 // Initiera pluginet
